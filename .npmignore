@@ -1,0 +1,31 @@
+# By default everything is excluded; package.json `files` whitelists what ships.
+# This file is a safety net for accidental inclusions.
+
+src/
+tests/
+coverage/
+node_modules/
+
+# Configs and tooling
+tsconfig*.json
+nest-cli.json
+webpack.config.js
+eslint.config.js
+jest.config.js
+.prettierrc
+.nvmrc
+.npmignore
+.gitignore
+.editorconfig
+.husky/
+.vscode/
+.idea/
+.zed/
+
+# Source control / CI
+.git/
+.github/
+.gitlab-ci.yml
+
+# Project documents not meant for the published package
+CLAUDE.md

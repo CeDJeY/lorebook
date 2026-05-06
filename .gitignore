@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Test
+coverage/
+.vitest/
+
+# Editor / OS
+.DS_Store
+.vscode/
+!.vscode/extensions.json
+.zed/
+.idea/
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+
+# Lorebook runtime artifacts (when dogfooding inside this repo)
+.lorebook/
+
+# Logs
+*.log
+npm-debug.log*

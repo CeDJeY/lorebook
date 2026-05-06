@@ -1,0 +1,27 @@
+{
+  "_comment_1": "Template for _lorebook-config.json. Rename to `_lorebook-config.json` (filename match is exact, including the leading underscore) and upload as a regular document into the product's RAGFlow dataset (SPEC §3.3).",
+  "_comment_2": "Each Lorebook product maps 1:1 to a RAGFlow dataset (SPEC §2.1). If you have N datasets that should be Lorebook products, you upload N copies of this file — ONE PER DATASET, EACH WITH A UNIQUE `product` SLUG. Datasets without this file are silently invisible to Lorebook (you can keep non-Lorebook datasets in the same RAGFlow account).",
+  "_comment_3": "Replace the example values below. Underscored `_comment_*` keys are stripped silently; safe to leave or remove.",
+
+  "product": "lorebook",
+
+  "projects": [
+    "lorebook"
+  ],
+
+  "repositories": {
+    "lorebook": ["lorebook-cli"]
+  },
+
+  "doc_types": [
+    "spec",
+    "architecture",
+    "api-reference",
+    "runbook",
+    "guide",
+    "adr",
+    "onboarding",
+    "note",
+    "other"
+  ]
+}

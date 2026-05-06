@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "declaration": false,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "target": "ES2021",
+    "sourceMap": true,
+    "outDir": "./dist",
+    "baseUrl": "./",
+    "incremental": true,
+    "skipLibCheck": true,
+
+    "strict": true,
+    "strictNullChecks": true,
+    "noImplicitAny": true,
+    "strictFunctionTypes": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noUncheckedIndexedAccess": true,
+    "strictPropertyInitialization": false,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
+
+    "paths": {
+      "@/shared/domain": ["src/shared/domain/index.ts"],
+      "@/shared/contracts": ["src/shared/contracts/index.ts"],
+      "@/shared/infrastructure": ["src/shared/infrastructure/index.ts"],
+      "@/modules/manifest": ["src/modules/manifest/index.ts"],
+      "@/modules/search": ["src/modules/search/index.ts"],
+      "@/modules/notes": ["src/modules/notes/index.ts"],
+      "@/modules/audit": ["src/modules/audit/index.ts"],
+      "@/modules/dataset-setup": ["src/modules/dataset-setup/index.ts"],
+      "@/modules/skill-install": ["src/modules/skill-install/index.ts"],
+      "@/*": ["src/*"]
+    }
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}
