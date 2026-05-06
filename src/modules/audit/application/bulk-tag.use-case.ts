@@ -15,7 +15,6 @@ import {
 import {
   DOCUMENT_INVENTORY,
   DocumentInventory,
-  InventoryDocument,
 } from '../domain/ports/document-inventory.port';
 
 // A doc that needs tagging — a slim view tailored for the interactive flow.
@@ -25,8 +24,17 @@ export interface UntaggedDocument {
   // What the doc currently has set (for showing context to the user).
   // Empty object when no meta is set at all.
   currentMeta: Record<string, unknown>;
-  // Lightweight reason it was flagged — used for status display in the prompt.
-  reason: 'no-meta' | 'missing-scope-level' | 'invalid-scope-level' | 'missing-required-field';
+  // Lightweight reason it was flagged. Drives the action menu in `lore tag`:
+  // `missing-doc-type-only` triggers the "incomplete" branch (suggest /
+  // manual / clear-and-restart) since the user has likely already done a
+  // batch-set of scope_level + product but couldn't batch a per-doc value
+  // for doc_type.
+  reason:
+    | 'no-meta'
+    | 'missing-scope-level'
+    | 'invalid-scope-level'
+    | 'missing-required-field'
+    | 'missing-doc-type-only';
 }
 
 // What the user has decided for one doc.
@@ -92,10 +100,14 @@ export class BulkTagUseCase {
   // `isLorebookManaged` helper; see audit.use-case.ts for what counts.
   async discover(datasetId: string): Promise<UntaggedDocument[]> {
     const all = await this.docs.listAll(datasetId);
-    return all
-      .filter((d) => !isLorebookManaged(d))
-      .filter(needsTagging)
-      .map(toUntagged);
+    const out: UntaggedDocument[] = [];
+    for (const d of all) {
+      if (isLorebookManaged(d)) continue;
+      const reason = classifyUntaggedReason(d.metaFields);
+      if (reason === null) continue;
+      out.push({ id: d.id, name: d.name, currentMeta: d.metaFields, reason });
+    }
+    return out;
   }
 
   classifierAvailable(): boolean {
@@ -129,37 +141,57 @@ export class BulkTagUseCase {
       triggerIndexIfUnparsed: true,
     });
   }
+
+  // Variant of apply() for the "incomplete" branch (`missing-doc-type-only`).
+  // RAGFlow PATCH replaces meta_fields wholesale (CLAUDE.md), so we merge the
+  // existing meta with the new doc_type and submit the union. Preserves any
+  // custom fields the user batched in (e.g. `domain_area`) that buildPatch()
+  // would otherwise wipe.
+  async applyPreservingMeta(args: {
+    documentId: string;
+    filename: string;
+    docType: string;
+    currentMeta: Record<string, unknown>;
+    identity: RepoIdentity;
+  }): Promise<{ indexTriggered: boolean }> {
+    const patch = { ...args.currentMeta, doc_type: args.docType };
+    return this.writer.setMetaFields({
+      datasetId: args.identity.datasetId,
+      documentId: args.documentId,
+      patch,
+      triggerIndexIfUnparsed: true,
+    });
+  }
 }
 
 // ---------- pure helpers ----------
 
-function needsTagging(d: InventoryDocument): boolean {
-  const meta = d.metaFields;
-  if (Object.keys(meta).length === 0) return true;
+// Returns the reason a doc needs tagging, or null when it's fully tagged.
+// Exported for direct unit testing (mirrors how `inspect` is exported from
+// audit.use-case.ts). The order of checks matches the precedence the UI relies
+// on: `no-meta` > `missing-scope-level` > `invalid-scope-level` >
+// `missing-required-field` > `missing-doc-type-only`.
+export function classifyUntaggedReason(
+  meta: Record<string, unknown>,
+): UntaggedDocument['reason'] | null {
+  if (Object.keys(meta).length === 0) return 'no-meta';
 
   const scope = meta.scope_level;
-  if (typeof scope !== 'string' || scope.length === 0) return true;
+  if (typeof scope !== 'string' || scope.length === 0) return 'missing-scope-level';
   if (scope !== 'repo' && scope !== 'project' && scope !== 'product' && scope !== 'global') {
-    return true;
+    return 'invalid-scope-level';
   }
-  if (typeof meta.doc_type !== 'string' || meta.doc_type.length === 0) return true;
-  for (const field of REQUIRED_BY_SCOPE[scope as ScopeLevel]) {
-    const v = meta[field];
-    if (typeof v !== 'string' || v.length === 0) return true;
-  }
-  return false;
-}
 
-function toUntagged(d: InventoryDocument): UntaggedDocument {
-  const meta = d.metaFields;
-  let reason: UntaggedDocument['reason'] = 'no-meta';
-  if (Object.keys(meta).length > 0) {
-    const scope = meta.scope_level;
-    if (typeof scope !== 'string' || scope.length === 0) reason = 'missing-scope-level';
-    else if (!['repo', 'project', 'product', 'global'].includes(scope)) reason = 'invalid-scope-level';
-    else reason = 'missing-required-field';
-  }
-  return { id: d.id, name: d.name, currentMeta: meta, reason };
+  const hierarchyComplete = REQUIRED_BY_SCOPE[scope as ScopeLevel].every((f) => {
+    const v = meta[f];
+    return typeof v === 'string' && v.length > 0;
+  });
+  if (!hierarchyComplete) return 'missing-required-field';
+
+  const docTypeMissing = typeof meta.doc_type !== 'string' || meta.doc_type.length === 0;
+  if (docTypeMissing) return 'missing-doc-type-only';
+
+  return null;
 }
 
 // SPEC §3.1 / §3.2 — the canonical fields Lorebook reads on every search.

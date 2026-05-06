@@ -15,6 +15,17 @@ interface TagOptions {
   yes?: boolean;
 }
 
+// Outcome of the per-doc interactive prompt. `plan-fresh` calls
+// BulkTagUseCase.apply() (manifest-derived patch wipes existing meta);
+// `plan-preserve` calls BulkTagUseCase.applyPreservingMeta() (merges with
+// existing meta). The two-mode split lets the "incomplete" branch keep any
+// custom fields the user had batched in.
+type Decision =
+  | { type: 'plan-fresh'; plan: TagPlan }
+  | { type: 'plan-preserve'; plan: TagPlan; currentMeta: Record<string, unknown> }
+  | { type: 'skip' }
+  | { type: 'quit' };
+
 const SCOPE_CHOICES: { name: string; value: ScopeLevel }[] = [
   { name: 'repo (this repository only)', value: 'repo' },
   { name: 'project (shared across the project\'s repos)', value: 'project' },
@@ -89,67 +100,51 @@ export class TagCommand extends CommandRunner {
 
     for (let i = 0; i < untagged.length; i += 1) {
       const doc = untagged[i] as UntaggedDocument;
+      const headerSuffix =
+        doc.reason === 'missing-doc-type-only'
+          ? colors.dim('(missing only: doc_type)')
+          : colors.dim(`(${doc.reason})`);
       // eslint-disable-next-line no-console
-      console.log(
-        `[${i + 1}/${untagged.length}] ${colors.bold(doc.name)}  ${colors.dim(`(${doc.reason})`)}`,
-      );
+      console.log(`[${i + 1}/${untagged.length}] ${colors.bold(doc.name)}  ${headerSuffix}`);
 
-      // Step 1 — action.
       // eslint-disable-next-line no-await-in-loop
-      const action = await select({
-        message: 'Action',
-        choices: [
-          { name: 'tag this doc', value: 'tag' },
-          { name: 'skip (leave as untagged)', value: 'skip' },
-          { name: 'quit (save progress, leave the rest)', value: 'quit' },
-        ],
-      });
+      const decision =
+        doc.reason === 'missing-doc-type-only'
+          ? await this.runIncompleteFlow(doc, identity)
+          : await this.runRegularFlow(doc, identity);
 
-      if (action === 'skip') {
+      if (decision.type === 'skip') {
         skipped += 1;
         // eslint-disable-next-line no-console
         console.log(colors.dim('  → skipped (will appear next time)\n'));
         continue;
       }
-      if (action === 'quit') {
+      if (decision.type === 'quit') {
         cancelled = true;
         break;
       }
 
-      // Step 2 — scope (manual; LLM has no reliable signal for hierarchy).
-      // eslint-disable-next-line no-await-in-loop
-      const scopeLevel = await select<ScopeLevel>({
-        message: 'Scope level',
-        choices: SCOPE_CHOICES,
-      });
-
-      // Step 3 — doc type. Ask the LLM lazily (after we know the user wants
-      // this doc tagged). The LLM only classifies doc_type — scope is already
-      // decided. Fall back to a full manual picker on null.
-      process.stdout.write(colors.dim('  (asking the LLM about doc type…) '));
-      // eslint-disable-next-line no-await-in-loop
-      const suggestion = await this.tag.classify({
-        datasetId: identity.datasetId,
-        documentId: doc.id,
-        filename: doc.name,
-      });
-      process.stdout.write('\r' + ' '.repeat(80) + '\r'); // clear the spinner line
-
-      // eslint-disable-next-line no-await-in-loop
-      const docType = await this.pickDocType(suggestion);
-
-      const plan: TagPlan = { documentId: doc.id, filename: doc.name, scopeLevel, docType };
-
       try {
         // eslint-disable-next-line no-await-in-loop
-        const result = await this.tag.apply(plan, identity);
-        tagged.push(plan);
+        const result =
+          decision.type === 'plan-preserve'
+            ? await this.tag.applyPreservingMeta({
+                documentId: decision.plan.documentId,
+                filename: decision.plan.filename,
+                docType: decision.plan.docType,
+                currentMeta: decision.currentMeta,
+                identity,
+              })
+            : await this.tag.apply(decision.plan, identity);
+        tagged.push(decision.plan);
         const suffix = result.indexTriggered
           ? colors.dim(' · indexing started in RAGFlow (a few seconds for short docs)')
           : colors.dim(' · doc was already indexed');
         // eslint-disable-next-line no-console
         console.log(
-          colors.green(`  ✓ tagged as ${plan.scopeLevel} / ${plan.docType}`) + suffix + '\n',
+          colors.green(`  ✓ tagged as ${decision.plan.scopeLevel} / ${decision.plan.docType}`) +
+            suffix +
+            '\n',
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -173,6 +168,98 @@ export class TagCommand extends CommandRunner {
     console.log(
       colors.dim(`  Untagged documents will appear again on the next \`lore tag\` run.`),
     );
+  }
+
+  // Regular flow: doc has no/incomplete meta. Walk action → scope → LLM-suggested
+  // doc_type → apply (which PATCHes a fresh meta-fields object built from the
+  // manifest identity, wiping anything the user had set).
+  private async runRegularFlow(doc: UntaggedDocument, identity: RepoIdentity): Promise<Decision> {
+    const action = await select<'tag' | 'skip' | 'quit'>({
+      message: 'Action',
+      choices: [
+        { name: 'tag this doc', value: 'tag' },
+        { name: 'skip (leave as untagged)', value: 'skip' },
+        { name: 'quit (save progress, leave the rest)', value: 'quit' },
+      ],
+    });
+    if (action === 'skip') return { type: 'skip' };
+    if (action === 'quit') return { type: 'quit' };
+    const plan = await this.collectFreshPlan(doc, identity);
+    return { type: 'plan-fresh', plan };
+  }
+
+  // "Incomplete" flow: doc has scope_level + product (and any required hierarchy
+  // fields) but no doc_type — the common case after a batch meta-fields edit
+  // in the RAGFlow UI. Offers a doc_type-focused menu that preserves the
+  // existing meta on the suggest/manual paths, and falls through to the full
+  // regular flow on "clear and start over".
+  private async runIncompleteFlow(doc: UntaggedDocument, identity: RepoIdentity): Promise<Decision> {
+    const summary = Object.entries(doc.currentMeta)
+      .filter(([k, v]) => k !== 'doc_type' && v !== '' && v !== null && v !== undefined)
+      .map(([k, v]) => `${k}=${String(v)}`)
+      .join(' · ');
+    if (summary.length > 0) {
+      // eslint-disable-next-line no-console
+      console.log(colors.dim(`  current: ${summary}`));
+    }
+
+    const action = await select<'suggest' | 'manual' | 'clear' | 'skip' | 'quit'>({
+      message: 'Action',
+      choices: [
+        { name: 'suggest doc_type with the LLM (preserve existing fields)', value: 'suggest' },
+        { name: 'pick doc_type manually (preserve existing fields)', value: 'manual' },
+        { name: 'clear all metadata and start over (full regular flow)', value: 'clear' },
+        { name: 'skip (leave as-is)', value: 'skip' },
+        { name: 'quit (save progress, leave the rest)', value: 'quit' },
+      ],
+    });
+    if (action === 'skip') return { type: 'skip' };
+    if (action === 'quit') return { type: 'quit' };
+
+    if (action === 'clear') {
+      // Full regular flow — manifest-derived patch will replace existing meta.
+      const plan = await this.collectFreshPlan(doc, identity);
+      return { type: 'plan-fresh', plan };
+    }
+
+    // suggest / manual — both preserve existing meta and only set doc_type.
+    let docType: string;
+    if (action === 'suggest') {
+      process.stdout.write(colors.dim('  (asking the LLM about doc type…) '));
+      const suggestion = await this.tag.classify({
+        datasetId: identity.datasetId,
+        documentId: doc.id,
+        filename: doc.name,
+      });
+      process.stdout.write('\r' + ' '.repeat(80) + '\r'); // clear the spinner line
+      docType = await this.pickDocType(suggestion);
+    } else {
+      docType = await select<string>({ message: 'Doc type', choices: DOC_TYPE_CATALOG });
+    }
+
+    const scopeLevel = doc.currentMeta.scope_level as ScopeLevel; // validated by classifyUntaggedReason
+    const plan: TagPlan = { documentId: doc.id, filename: doc.name, scopeLevel, docType };
+    return { type: 'plan-preserve', plan, currentMeta: doc.currentMeta };
+  }
+
+  // Shared "manual scope → LLM doc_type → manual confirm" sequence. Used by
+  // the regular flow and the "clear and start over" path of the incomplete
+  // flow. The doc-type picker always waits for Enter — the LLM suggestion
+  // pre-highlights the top choice but never auto-submits.
+  private async collectFreshPlan(doc: UntaggedDocument, identity: RepoIdentity): Promise<TagPlan> {
+    const scopeLevel = await select<ScopeLevel>({
+      message: 'Scope level',
+      choices: SCOPE_CHOICES,
+    });
+    process.stdout.write(colors.dim('  (asking the LLM about doc type…) '));
+    const suggestion = await this.tag.classify({
+      datasetId: identity.datasetId,
+      documentId: doc.id,
+      filename: doc.name,
+    });
+    process.stdout.write('\r' + ' '.repeat(80) + '\r');
+    const docType = await this.pickDocType(suggestion);
+    return { documentId: doc.id, filename: doc.name, scopeLevel, docType };
   }
 
   // Renders the doc-type picker. When the LLM returned suggestions, they're
