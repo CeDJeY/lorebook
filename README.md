@@ -24,8 +24,13 @@ Lorebook addresses all three with:
 
 ## Install
 
+Lorebook is not published to npm yet; install it from source:
+
 ```bash
-npm install -g @cedjey/lorebook
+git clone https://github.com/CeDJeY/lorebook.git
+cd lorebook
+yarn install
+yarn install:local                  # builds dist/main.js and runs `npm install -g .`, so `lore` is on your PATH
 lore install-skill                  # copies the Claude Code skill to ~/.claude/skills/lorebook/
 cd <your-repo>
 lore init                           # interactive bootstrap of .lorebook/manifest.json
@@ -158,14 +163,14 @@ yarn build                         # produces a single dist/main.js
 node dist/main.js --version        # → 0.1.0
 yarn lint                          # eslint --fix
 yarn check:isolation               # cross-module / RAGFlow / process.env boundary checks
-yarn test                          # jest, ~80 specs covering the load-bearing pure logic
+yarn test                          # jest, 9 suites / 93 tests covering the load-bearing pure logic
 yarn install:local                 # builds + `npm install -g .`, so `lore` is on your PATH
 yarn uninstall:local               # removes the global install
 ```
 
 `yarn install:local` is the fastest way to test changes end-to-end against your real RAGFlow — it rebuilds `dist/main.js` and globally installs the package from the local checkout, so iteration is `edit → yarn install:local → lore <command>`.
 
-Stack: Node ≥ 20.13, **Yarn**, **NestJS** + **`nest-commander`**, **Webpack** (single-file bundle), **ESLint** + **Prettier**, Jest configured but no specs in v1.
+Stack: Node ≥ 20.13, **Yarn**, **NestJS** + **`nest-commander`**, **Webpack** (single-file bundle), **ESLint** + **Prettier**, **Jest** for the pure domain and adapter logic.
 
 ### Architecture
 
